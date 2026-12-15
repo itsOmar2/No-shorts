@@ -3,19 +3,18 @@ workflows:
     name: Build iOS IPA for Sideloadly
     max_build_duration: 60
     scripts:
-      - name: Locate Xcode project
+      - name: Fix empty Godot export name & locate project
         script: |
-          echo "Searching for .xcodeproj files..."
-          find . -maxdepth 5 -name "*.xcodeproj" -not -path "./.git/*"
-          XCODEPROJ=$(find . -maxdepth 5 -name "*.xcodeproj" -not -path "./.git/*" | head -n 1)
-          if [ -z "$XCODEPROJ" ]; then
-            echo "لم يتم العثور على أي ملف .xcodeproj في المستودع"
-            ls -la
-            exit 1
+          if [ -d ".xcodeproj" ]; then
+            mv ".xcodeproj" "NoShorts.xcodeproj"
+            [ -f ".pck" ] && mv ".pck" "NoShorts.pck"
+            [ -d ".xcframework" ] && mv ".xcframework" "NoShorts.xcframework"
+            [ -f "-Info.plist" ] && mv "-Info.plist" "NoShorts-Info.plist"
+            [ -f ".entitlements" ] && mv ".entitlements" "NoShorts.entitlements"
+            sed -i '' 's/"\.pck"/"NoShorts.pck"/g; s/"\.xcframework"/"NoShorts.xcframework"/g; s/"-Info\.plist"/"NoShorts-Info.plist"/g; s/"\.entitlements"/"NoShorts.entitlements"/g' NoShorts.xcodeproj/project.pbxproj
           fi
-          SCHEME=$(basename "$XCODEPROJ" .xcodeproj)
-          echo "Found XCODEPROJ=$XCODEPROJ"
-          echo "Found SCHEME=$SCHEME"
+          XCODEPROJ=$(find . -maxdepth 4 -name "*.xcodeproj" -not -path "./.git/*" | head -n 1)
+          SCHEME=$(xcodebuild -list -project "$XCODEPROJ" | awk '/Schemes:/{getline; gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
           echo "XCODEPROJ=$XCODEPROJ" >> "$CM_ENV"
           echo "SCHEME=$SCHEME" >> "$CM_ENV"
 
@@ -36,12 +35,8 @@ workflows:
         script: |
           mkdir -p /tmp/ipa/Payload
           APP_PATH=$(find /tmp/App.xcarchive/Products/Applications -name "*.app" | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "لم يتم العثور على ملف .app داخل الأرشيف"
-            exit 1
-          fi
           cp -R "$APP_PATH" /tmp/ipa/Payload/
-          (cd /tmp/ipa && zip -r /tmp/ipa/App.ipa Payload)
+          (cd /tmp/ipa && zip -r /tmp/ipa/NoShorts.ipa Payload)
 
     artifacts:
       - /tmp/ipa/*.ipa
