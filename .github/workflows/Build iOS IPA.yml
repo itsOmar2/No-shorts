@@ -12,7 +12,8 @@ jobs:
   build-ipa:
     # macos-14 (Apple Silicon) is a fixed label; "macos-latest" can queue longer.
      # macos-15 (Apple Silicon) replaces the retired macos-14 runner
-    runs-on: macos-15
+    runs-on: macos-latest
+
 
     timeout-minutes: 45
 
