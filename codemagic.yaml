@@ -5,38 +5,107 @@ workflows:
     scripts:
       - name: Fix empty Godot export name & locate project
         script: |
-          if [ -d ".xcodeproj" ]; then
-            mv ".xcodeproj" "NoShorts.xcodeproj"
-            [ -f ".pck" ] && mv ".pck" "NoShorts.pck"
-            [ -d ".xcframework" ] && mv ".xcframework" "NoShorts.xcframework"
-            [ -f "-Info.plist" ] && mv "-Info.plist" "NoShorts-Info.plist"
-            [ -f ".entitlements" ] && mv ".entitlements" "NoShorts.entitlements"
-            sed -i '' 's/"\.pck"/"NoShorts.pck"/g; s/"\.xcframework"/"NoShorts.xcframework"/g; s/"-Info\.plist"/"NoShorts-Info.plist"/g; s/"\.entitlements"/"NoShorts.entitlements"/g' NoShorts.xcodeproj/project.pbxproj
-          fi
+          set -euo pipefail
+
+          # Locate exported project first (handles root or subdirectory exports)
           XCODEPROJ=$(find . -maxdepth 4 -name "*.xcodeproj" -not -path "./.git/*" | head -n 1)
-          SCHEME=$(xcodebuild -list -project "$XCODEPROJ" | awk '/Schemes:/{getline; gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
+          if [ -z "$XCODEPROJ" ]; then
+            echo "Error: No .xcodeproj found."
+            exit 1
+          fi
+
+          PROJ_DIR=$(dirname "$XCODEPROJ")
+          PROJ_BASE=$(basename "$XCODEPROJ")
+
+          # Fix empty export name ("") -> "NoShorts"
+          if [ "$PROJ_BASE" = ".xcodeproj" ]; then
+            PBXPROJ="$XCODEPROJ/project.pbxproj"
+
+            [ -f "$PROJ_DIR/.pck" ] && mv "$PROJ_DIR/.pck" "$PROJ_DIR/NoShorts.pck"
+            [ -d "$PROJ_DIR/.xcframework" ] && mv "$PROJ_DIR/.xcframework" "$PROJ_DIR/NoShorts.xcframework"
+            [ -f "$PROJ_DIR/-Info.plist" ] && mv "$PROJ_DIR/-Info.plist" "$PROJ_DIR/NoShorts-Info.plist"
+            [ -f "$PROJ_DIR/.entitlements" ] && mv "$PROJ_DIR/.entitlements" "$PROJ_DIR/NoShorts.entitlements"
+
+            # Update references in project.pbxproj before renaming the folder
+            python3 - <<'PY' "$PBXPROJ"
+          import sys
+          from pathlib import Path
+
+          p = Path(sys.argv[1])
+          text = p.read_text(encoding="utf-8")
+          replacements = [
+              ('".pck"', '"NoShorts.pck"'),
+              ('".xcframework"', '"NoShorts.xcframework"'),
+              ('"-Info.plist"', '"NoShorts-Info.plist"'),
+              ('".entitlements"', '"NoShorts.entitlements"'),
+              ('/* .pck */', '/* NoShorts.pck */'),
+              ('/* .xcframework */', '/* NoShorts.xcframework */'),
+              ('/* -Info.plist */', '/* NoShorts-Info.plist */'),
+              ('/* .entitlements */', '/* NoShorts.entitlements */'),
+              ('PRODUCT_NAME = "";', 'PRODUCT_NAME = "NoShorts";'),
+          ]
+          for old, new in replacements:
+              text = text.replace(old, new)
+          p.write_text(text, encoding="utf-8")
+          PY
+
+            TARGET_XCODEPROJ="$PROJ_DIR/NoShorts.xcodeproj"
+            rm -rf "$TARGET_XCODEPROJ"
+            mv "$XCODEPROJ" "$TARGET_XCODEPROJ"
+            XCODEPROJ="$TARGET_XCODEPROJ"
+          fi
+
+          SCHEME=$(xcodebuild -list -project "$XCODEPROJ" | awk '
+            /Schemes:/ { found=1; next }
+            found {
+              gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+              if ($0 != "") { print; exit }
+            }
+          ')
+
+          if [ -z "$SCHEME" ]; then
+            echo "Error: Could not detect an Xcode scheme in $XCODEPROJ"
+            exit 1
+          fi
+
+          echo "Using XCODEPROJ=$XCODEPROJ"
+          echo "Using SCHEME=$SCHEME"
           echo "XCODEPROJ=$XCODEPROJ" >> "$CM_ENV"
           echo "SCHEME=$SCHEME" >> "$CM_ENV"
 
       - name: Build Archive for Sideloadly
         script: |
+          set -euo pipefail
+          rm -rf /tmp/App.xcarchive
           xcodebuild \
             -project "$XCODEPROJ" \
             -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             -archivePath /tmp/App.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            DEVELOPMENT_TEAM="" \
             archive
 
       - name: Package IPA
         script: |
+          set -euo pipefail
+          rm -rf /tmp/ipa
           mkdir -p /tmp/ipa/Payload
-          APP_PATH=$(find /tmp/App.xcarchive/Products/Applications -name "*.app" | head -n 1)
+
+          APP_PATH=$(find /tmp/App.xcarchive/Products/Applications -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: No .app found inside /tmp/App.xcarchive/Products/Applications"
+            exit 1
+          fi
+
           cp -R "$APP_PATH" /tmp/ipa/Payload/
-          (cd /tmp/ipa && zip -r /tmp/ipa/NoShorts.ipa Payload)
+          (cd /tmp/ipa && zip -qry /tmp/ipa/NoShorts.ipa Payload)
+          ls -lh /tmp/ipa/NoShorts.ipa
 
     artifacts:
       - /tmp/ipa/*.ipa
