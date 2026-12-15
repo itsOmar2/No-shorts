@@ -1,0 +1,60 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate Xcode project and export options
+        id: paths
+        run: |
+          XCODEPROJ=$(find app -maxdepth 2 -name "*.xcodeproj" | head -n 1)
+          if [ -z "$XCODEPROJ" ]; then
+            echo "لم يتم العثور على ملف .xcodeproj داخل مجلد app"
+            exit 1
+          fi
+          SCHEME=$(basename "$XCODEPROJ" .xcodeproj)
+          EXPORT_PLIST=$(find app -maxdepth 2 -name "export_options.plist" | head -n 1)
+          echo "xcodeproj=$XCODEPROJ" >> "$GITHUB_OUTPUT"
+          echo "scheme=$SCHEME" >> "$GITHUB_OUTPUT"
+          echo "export_plist=$EXPORT_PLIST" >> "$GITHUB_OUTPUT"
+
+      - name: Build Archive (.xcarchive)
+        run: |
+          xcodebuild \
+            -project "${{ steps.paths.outputs.xcodeproj }}" \
+            -scheme "${{ steps.paths.outputs.scheme }}" \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath "$RUNNER_TEMP/build/App.xcarchive" \
+            archive
+
+      - name: Export IPA
+        run: |
+          if [ -n "${{ steps.paths.outputs.export_plist }}" ]; then
+            xcodebuild \
+              -exportArchive \
+              -archivePath "$RUNNER_TEMP/build/App.xcarchive" \
+              -exportPath "$RUNNER_TEMP/ipa" \
+              -exportOptionsPlist "${{ steps.paths.outputs.export_plist }}"
+          else
+            mkdir -p "$RUNNER_TEMP/ipa/Payload"
+            APP_PATH=$(find "$RUNNER_TEMP/build/App.xcarchive/Products/Applications" -name "*.app" | head -n 1)
+            cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
+            (cd "$RUNNER_TEMP/ipa" && zip -r "$RUNNER_TEMP/ipa/Output.ipa" Payload)
+          fi
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: ${{ runner.temp }}/ipa/*.ipa
